@@ -14,7 +14,7 @@ from .episode_title import KOREAN_WEEKDAYS, format_korean_broadcast_date, strip_
 from .tving_date_enrichment import enrich_tving_dates
 from .tving_input import resolve_tving_enrichment_input, scope_tving_program
 from .coupang_provider import build_coupang_show_data, extract_coupang_title_code
-from .disney_provider import build_disney_show_data, uses_disney_public_route
+from .disney_provider import build_disney_show_data, resolve_disney_entity, uses_disney_public_route
 from .netflix_provider import build_netflix_seasons
 
 logger = P.logger
@@ -1302,13 +1302,21 @@ def get_show_data(code):
         logger.debug(f"YAMLUTILS get_data parsed site={site} code={site_code}")
         public_disney = site == 'FD' and uses_disney_public_route(site_code)
         provider_class = get_provider_class(site)
-        if provider_class is None and site not in ['KE', 'FA', 'FP', 'FN', 'KC'] and not public_disney:
+        if provider_class is None and site not in ['KE', 'FA', 'FP', 'FN', 'KC', 'FD']:
             return None
         show_data = None
         if site == 'KC':
             show_data = build_coupang_show_data(site_code)
         elif public_disney:
             show_data = build_disney_show_data(site_code)
+        elif site == 'FD':
+            # Old series codes: read the page they redirect to, keep the input
+            # code in the result, and fall back to the legacy provider below.
+            entity_id = resolve_disney_entity(site_code)
+            if entity_id:
+                show_data = build_disney_show_data(entity_id)
+                if isinstance(show_data, dict):
+                    show_data['code'] = 'FD' + site_code
         elif site == 'KE':
             try:
                 show_data = build_ebs_show_data(site_code)

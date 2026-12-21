@@ -4,8 +4,8 @@ import json
 import re
 from html.parser import HTMLParser
 
-from ..setup import P
 from .export_normalizer import normalize_thumb
+from .tmdb_completion import complete_with_tmdb, report, report_result
 
 
 _UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
@@ -15,6 +15,11 @@ _URL = re.compile(
 _EN_EPISODE = re.compile(r'^S(\d+):E(\d+)(?:\s+(.*))?$', re.S)
 _KO_EPISODE = re.compile(r'^시즌\s+(\d+):\s*(\d+)회(?:\s+(.*))?$', re.S)
 MAX_SEASONS = 30
+# Observed page limits, with no total beside them: a season listing this many
+# episodes may be cut off, so only TMDB can confirm its size.
+SELECTED_LIMIT = 20
+SEO_LIMIT = 24
+LABEL = 'DISNEY_PUBLIC'
 MAX_PAGE_SIZE = 5_000_000
 
 
@@ -103,11 +108,37 @@ def _image(variants):
     return None
 
 
-def parse_disney_show_data(page_html, entity_id):
-    """Strict union of selected episodes + SEO seasons, requiring listed coverage.
+def resolve_disney_entity(code, http_get=None):
+    """Follow the site's own redirect from an old series code; '' when it has none.
 
-    Raise ValueError for incomplete/ambiguous data. This does not establish that
-    the website publishes every historical episode within a covered season.
+    The site ignores the title part of an old address, so any slug works.
+    """
+    if not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9]{8,20}', code):
+        return ''
+    try:
+        if http_get is None:
+            import requests
+            http_get = requests.get
+        response = http_get('https://www.disneyplus.com/ko-kr/series/x/' + code,
+                            headers={'User-Agent': 'Mozilla/5.0'}, timeout=(5, 15), allow_redirects=False)
+        try:
+            location = response.headers.get('location') or ''
+        finally:
+            response.close()
+        match = re.search(r'/browse/entity-(' + _UUID + r')/?(?:[?#].*)?$', location, re.I)
+        if match:
+            return match[1].lower()
+    except Exception:
+        pass
+    report(LABEL, 'OLD_CODE_NOT_REDIRECTED')
+    return ''
+
+
+def parse_disney_page(page_html, entity_id):
+    """Strict union of selected episodes + SEO seasons.
+
+    Raise ValueError for ambiguous data. Seasons that the page only names are
+    returned empty and `open`, as are seasons that reach a page limit.
     """
     if not isinstance(page_html, str) or len(page_html) > MAX_PAGE_SIZE:
         raise ValueError('invalid page')
@@ -140,7 +171,7 @@ def parse_disney_show_data(page_html, entity_id):
         if number in numbers:
             raise ValueError('duplicate season number')
         numbers.add(number)
-        seasons[sid] = {'index': number, 'title': name, 'episodes': {}}
+        seasons[sid] = {'index': number, 'title': name, 'episodes': {}, 'limit': SEO_LIMIT}
     seo = block.get('seoSeasons', [])
     if not isinstance(seo, list):
         raise ValueError('invalid SEO seasons')
@@ -150,6 +181,8 @@ def parse_disney_show_data(page_html, entity_id):
         raise ValueError('invalid selected season')
     if selected:
         bundles.append((block.get('selectedSeasonId'), selected))
+        if block.get('selectedSeasonId') in seasons:
+            seasons[block['selectedSeasonId']]['limit'] = SELECTED_LIMIT
     seen_ids = {}
     for sid, rows in bundles:
         if sid not in seasons or not isinstance(rows, list):
@@ -178,8 +211,8 @@ def parse_disney_show_data(page_html, entity_id):
                 raise ValueError('conflicting episode number')
             seen_ids[eid] = signature
             season['episodes'][index] = (eid, episode)
-    if any(not season['episodes'] for season in seasons.values()):
-        raise ValueError('listed seasons not fully represented')
+    if not seen_ids:
+        raise ValueError('no episodes')
     media = [b for b in blocks if b.get('_type') == 'MediaDetails']
     if len(media) > 1:
         raise ValueError('ambiguous show details')
@@ -187,15 +220,18 @@ def parse_disney_show_data(page_html, entity_id):
     title = _text(media.get('title') or block.get('seriesTitle'))
     if not title.strip():
         raise ValueError('missing show title')
-    result = {'primary': False, 'code': 'FD' + entity_id, 'title': title,
-              'summary': _text(media.get('summary')), 'seasons': []}
+    years = re.findall(r'\d{4}', _text(media.get('release')))
+    show = {'title': title, 'summary': _text(media.get('summary')),
+            'year': int(years[-1]) if years else None, 'seasons': []}
     for season in sorted(seasons.values(), key=lambda item: item['index']):
-        result['seasons'].append({'index': season['index'], 'title': season['title'],
-                                 'episodes': [pair[1] for _, pair in sorted(season['episodes'].items())]})
-    return result
+        episodes = [pair[1] for _, pair in sorted(season['episodes'].items())]
+        is_open = not episodes or len(episodes) >= season['limit']
+        show['seasons'].append({'index': season['index'], 'title': season['title'], 'episodes': episodes,
+                                'complete': not is_open, 'open': is_open, 'declared': None, 'estimate': None})
+    return show
 
 
-def build_disney_show_data(code, http_get=None):
+def build_disney_show_data(code, http_get=None, client=None, today=None):
     try:
         entity_id, url = disney_entity_input(code)
         if not entity_id:
@@ -208,12 +244,26 @@ def build_disney_show_data(code, http_get=None):
         try:
             if response.status_code != 200:
                 raise ValueError('HTTP failed')
-            return parse_disney_show_data(response.text, entity_id)
+            show = parse_disney_page(response.text, entity_id)
         finally:
             response.close()
     except Exception:
-        try:
-            P.logger.info('DISNEY_PUBLIC reason=UNAVAILABLE_OR_INCOMPLETE')
-        except Exception:
-            pass
+        report(LABEL, 'UNAVAILABLE_OR_INCOMPLETE')
         return None
+    # Korean TMDB text must not be mixed into a page requested in another language.
+    if '/ko-kr/' in url:
+        complete_with_tmdb(show, LABEL, client, today)
+    missing = [str(season['index']) for season in show['seasons'] if not season['episodes']]
+    if missing:
+        report(LABEL, 'SEASONS_MISSING', seasons=','.join(missing))
+        return None
+    report_result(LABEL, show['seasons'])
+    result = {'primary': False, 'code': 'FD' + entity_id, 'title': show['title'],
+              'summary': show['summary'], 'seasons': []}
+    for season in show['seasons']:
+        item = {'index': season['index'], 'title': season['title'], 'episodes': season['episodes']}
+        if not season['complete']:
+            item['maybe_truncated'] = True  # Internal; removed at export.
+            report(LABEL, 'SEASON_SIZE_UNKNOWN', season=season['index'])
+        result['seasons'].append(item)
+    return result

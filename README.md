@@ -74,7 +74,7 @@ EBSKIDS https://anikids.ebs.co.kr/anikids/program/show/10024440 에서 ***100244
 - 애플 TV: public parser 기반 episode parser 가능
 - EBSKIDS: public parser 기반 episode parser 가능
 - 넷플릭스: 공개 페이지의 전체 시즌 + TMDB 방영일/11화 이후 보완 (1.0.40부터)
-- 디즈니플러스: entity 공개 페이지의 한국어/영어 시즌·회차 parser (1.0.35부터, 아래 제한 참고)
+- 디즈니플러스: 공개 페이지의 시즌/회차 + TMDB 방영일/누락 회차 보완 (1.0.41부터, 아래 제한 참고)
 - 쿠팡플레이: 비로그인 공개 metadata API 기반 시즌/회차 parser (1.0.34부터)
 
 
@@ -85,7 +85,7 @@ EBSKIDS https://anikids.ebs.co.kr/anikids/program/show/10024440 에서 ***100244
 - 애플 TV: public page + 공개 메타데이터 기반으로 동작한다. 다중 시즌 수집까지 반영되어 있다.
 - EBSKIDS: 공개 program page와 episode detail page JSON-LD 를 사용한다. episode summary 와 날짜 prefix title 이 반영되어 있다.
 - 넷플릭스: 공개 페이지에서 전체 시즌의 제목, 줄거리, 썸네일을 읽는다. 시즌당 10화까지만 제공되고 방영일이 없어 TMDB로 보완한다. 아래 1.0.40 항목을 참고한다.
-- 디즈니플러스: 공개 entity 페이지의 선택 시즌 + SEO 시즌을 합친다. 목록에 있는 시즌 데이터가 누락되면 부분 결과를 저장하지 않는다. 기존 series 코드의 legacy 경로는 별도로 유지한다.
+- 디즈니플러스: 공개 entity 페이지의 선택 시즌 + SEO 시즌을 합친다. 페이지에 없는 시즌은 TMDB로 채우고, 채우지 못하면 부분 결과를 저장하지 않는다. 옛 series 코드는 새 주소로 바꿔 읽고 실패하면 legacy로 넘긴다.
 - 쿠팡플레이: 공개 작품/시즌별 회차 API 사용. 실패 시 미검증 legacy provider로 fallback하지 않는다.
 
 ###### **<넷플릭스 전체 시즌과 TMDB 보완 (1.0.40)>**
@@ -115,6 +115,18 @@ EBSKIDS https://anikids.ebs.co.kr/anikids/program/show/10024440 에서 ***100244
 - 이것은 HTML에 없는 시즌을 새로 요청하거나 모든 selector 항목의 회차를 확보하는 기능이 아니다.
   기존 API pagination/날짜 보강/회차 번호 처리와 `split_season` 정책은 그대로다.
 
+###### **<Disney+ 옛 주소와 TMDB 보완 (1.0.41)>**
+
+- `506cEky88AhL` 같은 옛 series 코드는 디즈니+가 알려 주는 새 entity 주소로 바꿔 읽는다. 작품 코드는 입력한 `FD506cEky88AhL`을 유지한다.
+  새 주소가 없거나 회차 정보가 불완전하면 기존 legacy provider로 넘긴다.
+- 방영일은 TMDB에서 가져온다. TMDB 작품과 시즌을 고르는 기준은 넷플릭스와 같다. 제목, 줄거리, 썸네일은 디즈니+ 값을 우선한다.
+- 페이지에는 전체 회차 수가 없다. 선택 시즌은 20화, 나머지 시즌은 24화에서 끊기는 것으로 관찰되어,
+  이 수에 닿은 시즌은 TMDB로 회차 수를 확인한다. 확인하지 못하면 그대로 저장하고 완료 메시지에 시즌 번호를 표시한다.
+- 페이지에 이름만 있는 시즌은 TMDB의 한국어 정보로 채운다. 회차가 모두 나온 다른 시즌이 TMDB와 맞지 않으면 채우지 않는다.
+- 한국어(`ko-kr`)가 아닌 주소를 입력하면 TMDB로 보완하지 않는다.
+- 로그의 `DISNEY_PUBLIC reason=`으로 `SEASONS_MISSING`, `SEASON_SIZE_UNKNOWN`, `OLD_CODE_NOT_REDIRECTED`,
+  `TMDB_NO_MATCH`, `TMDB_SEASON_MISMATCH`, `TMDB_UNAVAILABLE` 등을 구분한다.
+
 ###### **<Disney+ 공개 entity provider (1.0.35)>**
 
 디즈니 코드 입력에는 entity UUID, `entity-<uuid>`, 또는
@@ -122,7 +134,7 @@ EBSKIDS https://anikids.ebs.co.kr/anikids/program/show/10024440 에서 ***100244
 raw ID는 한국어 `ko-kr` 페이지를 요청하고, URL 입력은 지정된 locale을 유지한다.
 따라서 `/en-jp/` URL은 영어 데이터가 나올 수 있다. 기존 한국어 판정은 우회하지 않으므로
 한국어 YAML이 필요하면 raw ID 또는 `/ko-kr/` URL을 사용한다. 다른 언어로 자동 재시도하지 않는다.
-작품 코드는 `FD<entity-uuid>`이며 옛 legacy series ID로 추측 변환하지 않는다.
+작품 코드는 `FD<entity-uuid>`이며 옛 legacy series ID로 추측 변환하지 않는다. 옛 series 코드 입력은 위 1.0.41 규칙을 따른다.
 
 - `__NEXT_DATA__`의 `query.slug`가 요청 entity와 일치하는지 확인하고
   `props.pageProps.stitchDocument.mainContent`의 유일한 `_type=Episodes` 블록을 읽는다.
@@ -136,7 +148,7 @@ raw ID는 한국어 `ko-kr` 페이지를 요청하고, URL 입력은 지정된 l
   선언된 season ID/번호가 일치해야 하며 임의 재번호 부여, 제목 기반 작품 재검색은 하지 않는다.
   동일 회차의 완전히 동일한 중복은 제거하고, ID/번호/내용 충돌은 전체 실패로 처리한다.
 - 선언된 모든 시즌에 회차가 있어야 성공한다(최대 30시즌). 3시즌 이상도 두 배열이 모든 시즌을
-  포함하면 파싱 가능하지만, 빠진 시즌은 임의 쿼리로 채우거나 부분 export하지 않고 실패한다.
+  포함하면 파싱 가능하지만, 빠진 시즌은 임의 쿼리로 채우거나 부분 export하지 않는다. 1.0.41부터 TMDB로 먼저 채우고, 채우지 못하면 실패한다.
   시즌별 총 회차 수/별도 pagination 계약은 미확인이므로 시즌 내 전체 히스토리의 완전성을 보장하지 않는다.
 - 요약은 회차 `metadata.summary`. 썸네일은 `imageVariants.*.source`가 있으면 우선 사용한다.
   source가 비어 있으면 유효한 **ripcutId**로 공개 페이지에서 관찰된 다음 이미지 템플릿을 사용한다:
@@ -149,8 +161,8 @@ raw ID는 한국어 `ko-kr` 페이지를 요청하고, URL 입력은 지정된 l
 - 영화/단편처럼 확인된 시즌·회차 구조가 없는 경우는 미지원이다. 제목 형식 변경, JSON 오류, 불완전
   시즌, HTTP 오류도 `None`과 `DISNEY_PUBLIC reason=UNAVAILABLE_OR_INCOMPLETE` 로그로 안전하게 실패한다.
   일반/테스트 명령은 `ret=fail`로 반환하며 저장하지 않는다. 진단에 raw 응답/예외 내용을 넣지 않는다.
-- entity 경로는 공개 builder만 사용하며 실패하면 legacy로 재시도하지 않는다. 기존 `/series/.../<code>`
-  및 비-entity legacy 코드는 기존 resolver/provider 경로를 유지한다. 검색 URL 추출에도 entity를 추가하되
+- entity 경로는 공개 builder만 사용하며 실패하면 legacy로 재시도하지 않는다. `/series/.../<code>`와
+  옛 코드는 1.0.41부터 새 entity 페이지를 먼저 읽고, 실패하면 기존 legacy provider로 넘어간다. 검색 URL 추출에도 entity를 추가하되
   다른 provider 우선순위는 바꾸지 않는다. 일반 제목 검색 결과 확보 자체는 기존 OTTCODE에 의존한다.
 - 요청은 HTML 1회, 연결/읽기 timeout 5초/15초, redirect/재시도/로그인/주기적 polling 없음.
   파싱 입력은 5백만 문자 이하로 제한한다(네트워크 streaming 크기 제한은 아님).

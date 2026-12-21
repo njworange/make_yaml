@@ -136,6 +136,7 @@ def normalize_export_data(show_data):
     for index, season in enumerate(seasons):
         if not isinstance(season, dict):
             raise ValueError('each season must be a mapping')
+        season.pop('maybe_truncated', None)
         normalize_optional_fields(season)
         episodes = season.get('episodes', [])
         if not isinstance(episodes, list):

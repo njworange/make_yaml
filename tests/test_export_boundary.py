@@ -43,6 +43,7 @@ def load_module(name, path):
 titles = load_module(PACKAGE + '.services.episode_title', ROOT / 'services/episode_title.py')
 normalizer = load_module(PACKAGE + '.services.export_normalizer', ROOT / 'services/export_normalizer.py')
 coupang = load_module(PACKAGE + '.services.coupang_provider', ROOT / 'services/coupang_provider.py')
+completion = load_module(PACKAGE + '.services.tmdb_completion', ROOT / 'services/tmdb_completion.py')
 netflix = load_module(PACKAGE + '.services.netflix_provider', ROOT / 'services/netflix_provider.py')
 disney = load_module(PACKAGE + '.services.disney_provider', ROOT / 'services/disney_provider.py')
 codes = load_module(PACKAGE + '.services.code_service', ROOT / 'services/code_service.py')
@@ -77,6 +78,7 @@ def provider_namespace():
         'scope_tving_program': lambda code, value: (value, None),
         'extract_coupang_title_code': coupang.extract_coupang_title_code,
         'uses_disney_public_route': disney.uses_disney_public_route,
+        'resolve_disney_entity': lambda code: '',
         'format_korean_broadcast_date': titles.format_korean_broadcast_date,
         'KOREAN_WEEKDAYS': list('월화수목금토일'), 'logger': Mock(),
         'traceback': SimpleNamespace(format_exc=lambda: 'stub traceback'),
@@ -1887,6 +1889,86 @@ class NetflixTmdbTests(unittest.TestCase):
             self.assertEqual(titles.format_episode_title(shown, day, True), expected)
             self.assertEqual(titles.format_episode_title(shown, day), expected)
         self.assertEqual(titles.strip_display_decoration('2025.05.10.(토) [마지막회] Title'), 'Title')
+
+
+class DisneyTmdbTests(unittest.TestCase):
+    ID, IMAGE = DisneyPublicTests.ID, DisneyPublicTests.IMAGE
+    row, payload, block, page = (DisneyPublicTests.row, DisneyPublicTests.payload,
+                                 DisneyPublicTests.block, DisneyPublicTests.page)
+    TODAY = NetflixTmdbTests.TODAY
+
+    def show(self, selected, seo, names, client):
+        data = self.payload(); block = self.block(data)
+        rows = lambda season, count: [self.row(season, n, True) for n in range(1, count + 1)]
+        block.update(seasons=[{'id': f's{n}', 'name': f'시즌 {n}'} for n in names],
+                     selectedSeasonId=f's{selected[0]}', episodes=rows(*selected),
+                     seoSeasons=[{'seasonId': f's{n}', 'episodes': rows(n, count)} for n, count in seo])
+        get = Mock(return_value=Mock(status_code=200, text=self.page(data)))
+        return disney.build_disney_show_data(self.ID, http_get=get, client=client, today=self.TODAY)
+
+    def test_dates_missing_seasons_and_cut_episodes_come_from_tmdb(self):
+        rows = NetflixTmdbTests.rows
+        show = self.show((3, 5), [(2, 24)], (1, 2, 3), NetflixTmdbTests.client({1: rows(3), 2: rows(26), 3: rows(5)}))
+        self.assertEqual([len(s['episodes']) for s in show['seasons']], [3, 26, 5])
+        self.assertEqual(show['seasons'][0]['episodes'][0]['title'], 'TMDB 1화 제목')
+        self.assertEqual(show['seasons'][1]['episodes'][0]['title'], '제목')
+        self.assertTrue(all(e['originally_available_at'] for s in show['seasons'] for e in s['episodes']))
+        self.assertFalse(any('maybe_truncated' in s for s in show['seasons']))
+        exported = normalizer.normalize_export_data(show)['seasons'][2]['episodes'][-1]['title']
+        self.assertEqual(exported, '2025.01.05.(일) [마지막회] 제목')
+
+    def test_unconfirmed_limit_is_flagged_and_flag_is_not_exported(self):
+        rows = NetflixTmdbTests.rows
+        broken = SimpleNamespace(search=Mock(side_effect=RuntimeError))
+        for client in (broken, NetflixTmdbTests.client({1: rows(12)})):
+            show = self.show((1, 20), [], (1,), client)
+            self.assertEqual(len(show['seasons'][0]['episodes']), 20)
+            self.assertTrue(show['seasons'][0]['maybe_truncated'])
+            self.assertNotIn('maybe_truncated', normalizer.normalize_export_data(show)['seasons'][0])
+        confirmed = self.show((1, 20), [], (1,), NetflixTmdbTests.client({1: rows(20)}))
+        self.assertNotIn('maybe_truncated', confirmed['seasons'][0])
+        self.assertNotIn('maybe_truncated', self.show((1, 19), [], (1,), broken)['seasons'][0])
+
+    def test_missing_season_needs_consistent_korean_tmdb_data(self):
+        rows = NetflixTmdbTests.rows
+        english = rows(3, title='Episode', is_title_kor=False, plot='English')
+        for seasons in ({1: rows(3), 2: rows(9)}, {1: english, 2: rows(5)}, {2: rows(5)}):
+            self.assertIsNone(self.show((2, 5), [], (1, 2), NetflixTmdbTests.client(seasons)))
+        self.assertIsNotNone(self.show((2, 5), [], (1, 2), NetflixTmdbTests.client({1: rows(3), 2: rows(5)})))
+
+    def test_other_languages_are_not_mixed_with_korean_tmdb_text(self):
+        client = NetflixTmdbTests.client({1: NetflixTmdbTests.rows(1), 2: NetflixTmdbTests.rows(2)})
+        get = Mock(return_value=Mock(status_code=200, text=self.page(self.payload())))
+        url = 'https://www.disneyplus.com/en-jp/browse/entity-' + self.ID
+        self.assertIsNotNone(disney.build_disney_show_data(url, http_get=get, client=client))
+        client.search.assert_not_called()
+
+    def test_old_code_follows_only_the_site_redirect(self):
+        def resolve(code='506cEky88AhL', **response):
+            get = Mock(return_value=Mock(**response))
+            return disney.resolve_disney_entity(code, http_get=get), get
+        found, get = resolve(headers={'location': '/ko-kr/browse/entity-' + self.ID})
+        self.assertEqual(found, self.ID)
+        self.assertFalse(get.call_args.kwargs['allow_redirects'])
+        for headers in ({}, {'location': '/ko-kr/login'}, {'location': '/browse/entity-invalid'}):
+            self.assertEqual(resolve(headers=headers)[0], '')
+        self.assertEqual(disney.resolve_disney_entity('506cEky88AhL', http_get=Mock(side_effect=RuntimeError)), '')
+        for code in ('', '../x', None, 'a b c d e f'):
+            result, get = resolve(code, headers={})
+            self.assertEqual(result, '')
+            get.assert_not_called()
+
+    def test_old_code_reads_new_page_then_falls_back_to_legacy(self):
+        env = provider_namespace(); legacy = Mock()
+        legacy.make_data.return_value = {'title': 'legacy', 'seasons': []}
+        env['get_provider_class'] = lambda site: legacy
+        env['resolve_disney_entity'] = Mock(return_value=self.ID)
+        env['build_disney_show_data'] = Mock(return_value={'code': 'FD' + self.ID, 'title': 'new', 'seasons': []})
+        self.assertEqual(env['get_show_data']('FD506cEky88AhL')['code'], 'FD506cEky88AhL')
+        env['build_disney_show_data'].assert_called_once_with(self.ID)
+        legacy.make_data.assert_not_called()
+        env['build_disney_show_data'].return_value = None
+        self.assertEqual(env['get_show_data']('FD506cEky88AhL')['title'], 'legacy')
 
 
 if __name__ == '__main__':
