@@ -1,8 +1,9 @@
-"""Verify public Tving input identity for episode resolution and season scope."""
+"""Verify public Tving identities: episode inputs, sibling seasons and endings."""
 
 import copy
 import json
 import re
+from collections import Counter
 from html.parser import HTMLParser
 
 from .export_normalizer import normalize_date
@@ -74,77 +75,152 @@ def _season_index(value):
     return None
 
 
-def scope_tving_program(site_code, show_data, http_get=None):
-    """Return (copy, verified index) only for an unambiguous multi-season P input.
+def _episode_codes(season):
+    """First and last E codes; the site names each episode image after its episode."""
+    found = []
+    for episode in season['episodes']:
+        text = episode.get('code') or episode.get('thumbs')
+        match = re.search(r'(?:^(?:KV)?|/)(E[0-9]{9})(?:\.[a-z]+)?(?:[/?].*)?$', text) if isinstance(text, str) else None
+        if match:
+            found.append((match[1], episode.get('index')))
+    return found if len(found) < 2 else [found[0], found[-1]]
 
-    Episode counts never establish identity. No marker is inserted into YAML.
-    A failed/ambiguous public lookup returns (original, None) for legacy matching.
+
+def _identify_season(season, requested, http_get):
+    """Return the page info of the program this local season belongs to, or None.
+
+    The page must name the same episode, the same number and the same series
+    group (season_code) as the requested program.
+    """
+    number = _season_index(season['index'])
+    codes = _episode_codes(season)
+    for code, index in codes:
+        try:
+            info = _fetch_content_props(code, http_get)['contentInfo']
+        except Exception:
+            continue
+        if (info.get('code') == code and re.fullmatch(r'P[0-9]+', str(info.get('program_code')))
+                and info.get('season_code') and info['season_code'] == requested.get('season_code')
+                and _season_index(info.get('season_no')) == number
+                and _season_index(info.get('frequency')) == _season_index(index)):
+            return info
+        return None  # A conflicting page is an answer, not a reason to try again.
+    if not codes and _season_index(requested.get('season_no')) == number:
+        return requested
+    return None
+
+
+def combine_tving_seasons(program_id, show_data, enrich, http_get=None):
+    """Complete every season of a series; each Tving season is its own program.
+
+    `enrich(program_id, show, verified_season_index=n)` adds dates to one season.
+    Returns None, for the plain per-program path, when the seasons cannot be
+    identified. `unverified_seasons` and `excluded_seasons` are for the result
+    message and are removed at export.
     """
     try:
-        if not isinstance(site_code, str) or not re.fullmatch(r'P[0-9]+', site_code):
-            return show_data, None
-        if not isinstance(show_data, dict):
-            return show_data, None
+        if (not isinstance(program_id, str) or not re.fullmatch(r'P[0-9]+', program_id)
+                or not isinstance(show_data, dict) or _raw_code(show_data.get('code')) != program_id):
+            return None
         seasons = show_data.get('seasons')
         if not isinstance(seasons, list) or len(seasons) < 2:
-            return show_data, None  # Single-season behavior and I/O unchanged.
-        if _raw_code(show_data.get('code')) != site_code:
-            _report('SCOPE_LOCAL_PROGRAM_CONFLICT')
-            return show_data, None
+            return None
         for season in seasons:
             if (not isinstance(season, dict) or _season_index(season.get('index')) is None
                     or not isinstance(season.get('episodes'), list)
                     or any(not isinstance(ep, dict) for ep in season['episodes'])):
-                _report('SCOPE_INVALID_LOCAL_SHAPE')
-                return show_data, None
-        props = _fetch_content_props(site_code, http_get)
-        info = props['contentInfo']
-        if (info.get('program_code') != site_code
-                or props.get('programCode') not in (None, '', site_code)):
-            _report('SCOPE_PROGRAM_MISMATCH')
-            return show_data, None
-        number = _season_index(info.get('season_no'))
-        if number is None or number == 0:
-            _report('SCOPE_SEASON_INVALID')
-            return show_data, None
-        matches = [season for season in seasons if _season_index(season['index']) == number]
-        if len(matches) != 1:
-            _report('SCOPE_NO_MATCH' if not matches else 'SCOPE_AMBIGUOUS')
-            return show_data, None
+                _report('SEASONS_INVALID_LOCAL_SHAPE')
+                return None
+        requested = _fetch_content_props(program_id, http_get)['contentInfo']
+        if requested.get('program_code') != program_id:
+            _report('SEASONS_PROGRAM_MISMATCH')
+            return None
+        rows = [(season, _identify_season(season, requested, http_get))
+                for season in sorted(copy.deepcopy(seasons), key=lambda item: _season_index(item['index']))]
+        # A special can share a season number with the series; its category differs.
+        # The category with the most episodes is the series.
+        categories = Counter()
+        for season, info in rows:
+            if info:
+                categories[info.get('category_code')] += len(season['episodes'])
+        if not categories:
+            _report('SEASONS_NOT_IDENTIFIED')
+            return None
+        category = categories.most_common(1)[0][0]
+        chosen = {}
+        for row in rows:
+            season, info = row
+            rank = (info is not None, info is not None and info.get('category_code') == category,
+                    len(season['episodes']))
+            number = _season_index(season['index'])
+            if number not in chosen or rank > chosen[number][0]:
+                chosen[number] = (rank, row)
+        kept = [row for _, row in chosen.values()]
+        dropped = [row for row in rows if not any(row is item for item in kept)]
+        alone = [row for row in dropped if row[1] and row[1]['program_code'] == program_id]
+        if alone:  # The input names the special itself.
+            kept, dropped = alone[:1], []
         result = copy.deepcopy(show_data)
-        result['seasons'] = [copy.deepcopy(matches[0])]
-        _report('SCOPE_SELECTED')
-        return result, number
+        result['seasons'], unverified = [], []
+        for season, info in kept:
+            number = _season_index(season['index'])
+            if info is None:
+                unverified.append(number)
+            else:
+                code = info['program_code']
+                part = enrich(code, {'code': 'KV' + code, 'seasons': [season]}, verified_season_index=number)
+                season = part['seasons'][0]
+                _flag_finale(season['episodes'], info)
+                if number == 1 or alone:
+                    result['title'] = _title(info) or result.get('title')
+            result['seasons'].append(season)
+        if unverified:
+            result['unverified_seasons'] = unverified
+        if dropped:
+            result['excluded_seasons'] = [_title(info or {}) or f"시즌 {season['index']}" for season, info in dropped]
+        _report('SEASONS_COMBINED')
+        return result
     except Exception:
-        _report('SCOPE_LOOKUP_FAILED')
-        return show_data, None
+        _report('SEASONS_LOOKUP_FAILED')
+        return None
+
+
+def _title(info):
+    title = info.get('title')
+    return title.strip() if isinstance(title, str) else ''
+
+
+def _flag_finale(episodes, info):
+    """Flag the last episode only when the program ended on its broadcast date."""
+    try:
+        last = max(episodes, key=lambda episode: _season_index(episode['index']))
+        day = normalize_date(last.get('originally_available_at'))
+        if day and info.get('broad_state') == 'CPBS0300' and str(info.get('broad_end_dt')) == day.replace('-', ''):
+            last['is_finale'] = True
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def mark_tving_finale(program_id, show_data, http_get=None):
-    """Flag the last episode only when the page says the program ended on its date."""
+    """Return a copy with the finale flagged, for a show with one program season."""
     try:
         if (not isinstance(program_id, str) or not re.fullmatch(r'P[0-9]+', program_id)
                 or not isinstance(show_data, dict) or _raw_code(show_data.get('code')) != program_id):
             return show_data
         seasons = show_data.get('seasons')
-        if not isinstance(seasons, list) or len(seasons) != 1 or not seasons[0].get('episodes'):
-            return show_data  # The page describes one program season.
-        episodes = seasons[0]['episodes']
-        last = max(range(len(episodes)), key=lambda position: episodes[position]['index'])
-        day = normalize_date(episodes[last].get('originally_available_at'))
-        if not day:
+        if (not isinstance(seasons, list) or len(seasons) != 1 or not any(
+                episode.get('originally_available_at') for episode in seasons[0]['episodes'])):
             return show_data
         info = _fetch_content_props(program_id, http_get)['contentInfo']
-        if (info.get('program_code') != program_id or info.get('broad_state') != 'CPBS0300'
-                or str(info.get('broad_end_dt')) != day.replace('-', '')):
-            _report('FINALE_NOT_CONFIRMED')
-            return show_data
         result = copy.deepcopy(show_data)
-        result['seasons'][0]['episodes'][last]['is_finale'] = True
-        return result
+        if info.get('program_code') == program_id and _flag_finale(result['seasons'][0]['episodes'], info):
+            return result
+        _report('FINALE_NOT_CONFIRMED')
     except Exception:
         _report('FINALE_LOOKUP_FAILED')
-        return show_data
+    return show_data
 
 
 def resolve_tving_enrichment_input(site_code, show_data, http_get=None):

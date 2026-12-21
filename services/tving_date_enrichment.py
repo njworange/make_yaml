@@ -227,7 +227,7 @@ def enrich_tving_dates(program_id, show_data, *, verified_season_index=None):
     The API has no verified season field. Frequency fallback is limited to a show
     explicitly bound to this program, containing ONLY local season 1. This is the
     adapter's single-program/single-season convention, not inferred remote season
-    metadata. A caller may supply the index verified by scope_tving_program's
+    metadata. A caller may supply the index verified by combine_tving_seasons'
     public P-code/season_no binding, after filtering. Otherwise the old scope
     and multi-season code-first behavior remain unchanged.
     """

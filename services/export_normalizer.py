@@ -129,6 +129,8 @@ def normalize_export_data(show_data):
     if not isinstance(show_data, dict):
         raise ValueError('YAML export requires a show mapping')
     result = copy.deepcopy(show_data)
+    for key in ('unverified_seasons', 'excluded_seasons'):
+        result.pop(key, None)  # Message-only notes from a provider.
     normalize_optional_fields(result)
     seasons = result.get('seasons', [])
     if not isinstance(seasons, list):

@@ -122,7 +122,7 @@ class ModuleMain(PluginModuleBase):
                         logger.error(f'YAML export validation failed: {e}')
                         return jsonify({'msg': 'YAML 데이터 형식 오류: 날짜/이미지/회차 정보를 확인하세요.', 'ret': 'fail'})
                     msg = f"{get_site_name(site)} 코드 실행"
-                    if site in ('FN', 'FD'):
+                    if site in ('FN', 'FD', 'KV'):
                         notes = []
                         undated = sum(1 for season in show_data['seasons'] for episode in season['episodes']
                                       if not episode.get('originally_available_at'))
@@ -131,6 +131,10 @@ class ModuleMain(PluginModuleBase):
                         unsure = [str(season['index']) for season in show_data['seasons'] if season.get('maybe_truncated')]
                         if unsure:
                             notes.append(f"회차가 더 있을 수 있는 시즌: {', '.join(unsure)}")
+                        if show_data.get('unverified_seasons'):
+                            notes.append(f"확인하지 못한 시즌: {', '.join(map(str, show_data['unverified_seasons']))}")
+                        if show_data.get('excluded_seasons'):
+                            notes.append(f"제외한 특집: {', '.join(show_data['excluded_seasons'])}")
                         if notes:
                             msg += f" ({' / '.join(notes)})"
                     return jsonify({"msg":msg, "ret":"success"})

@@ -120,7 +120,7 @@ EBSKIDS https://anikids.ebs.co.kr/anikids/program/show/10024440 에서 ***100244
 - 티빙은 티빙 정보만 쓴다. `is_primary` 설정을 켜고 제목으로 검색해도 TMDB로 덮어쓰지 않는다.
 - 회차는 1화부터 순서대로 저장한다.
 - 티빙 페이지에 종영으로 나오고 종영일이 마지막 회차의 방영일과 같을 때만 `[마지막회]`를 붙인다.
-  시즌 하나만 출력할 때 적용하며, 이를 확인하려고 공개 페이지를 한 번 더 읽는다. 확인하지 못하면 표시 없이 저장한다.
+  이를 확인하려고 공개 페이지를 한 번 더 읽는다. 확인하지 못하면 표시 없이 저장한다.
 
 ###### **<Disney+ 옛 주소와 TMDB 보완 (1.0.41)>**
 
@@ -269,7 +269,7 @@ Wavve/Tving/Prime/AppleTV/EBS의 중간 provider 데이터에서는 날짜 장�
   code-first 매칭, season1-only frequency fallback, 페이지 상한은 그대로 유지한다.
 - 공개 조회 실패·잘못된 HTML/JSON·응답 identity 불일치·로컬 코드 충돌이면 **추가 날짜 보강만 생략**하고
   기존 metadata로 진행한다. 코드 충돌을 임의로 교정하거나 E코드로 프로그램 API를 다시 요청하지 않는다.
-- 단일 시즌 P코드 입력은 추가 공개 HTTP 요청 없이 기존 경로 그대로다(다중 시즌은 아래 1.0.39 규칙).
+- 단일 시즌 P코드 입력은 추가 공개 HTTP 요청 없이 기존 경로 그대로다(다중 시즌은 아래 1.0.43 규칙).
   E 조회는 연결/읽기 timeout 5초/15초,
   redirect/재시도/polling 없음, 최소 User-Agent만 사용한다. 로그인 정보·세션·쿠키를 직접 읽거나 저장하지 않는다.
   파싱 HTML은 5백만 문자 이하로 제한한다(네트워크 streaming/전체 wall-clock 제한은 아님).
@@ -305,7 +305,7 @@ support_site 프로그램/회차 API가 정상 응답하는지는 새 로그로 
   로컬 시즌이 하나뿐이며 그 index가 1인 경우에만** `(시즌 1, frequency)`로 매칭한다.
   이는 프로그램별 단일 시즌 표현을 사용하는 제한적인 매핑 관례이지 원격 시즌 번호를 확인했다는 뜻은 아니다.
   다중 시즌·특집 시즌(0)·그 밖의 시즌 번호에서는 코드 없이 날짜를 추정하지 않는다.
-  아래 공개 P코드 페이지로 확인·필터링한 시즌만 예외로 해당 시즌 번호의 frequency 매칭을 허용한다.
+  아래 공개 페이지로 확인한 시즌만 예외로 해당 시즌 번호의 frequency 매칭을 허용한다.
 - source/target의 중복 코드·중복 회차번호 또는 같은 source를 여러 target이 요구하면 모호한 매칭은 건너뛴다.
 - 채택하는 날짜는 회차 `episode.broadcast_date`뿐이다. 8자리 `YYYYMMDD`는 `YYYY-MM-DD`로 변환 후
   기존 export 날짜 검증을 통과해야 한다. 프로그램 `broad_dt`나 이미지 URL의 날짜는 사용하지 않는다.
@@ -322,31 +322,22 @@ support_site 프로그램/회차 API가 정상 응답하는지는 새 로그로 
 외부 메서드의 timeout·토큰 갱신·호출 제한은 `support_site` 구현에 의존한다. 페이지 상한은 개별 요청의
 실행 시간 제한이 아니므로 live FlaskFarm에서 응답 시간과 실제 매칭률은 별도 확인이 필요하다.
 
-###### **<입력한 티빙 P코드의 시즌만 출력 (1.0.39)>**
+###### **<티빙 전체 시즌 저장 (1.0.43)>**
 
-legacy가 여러 시즌을 묶어 반환한 **P코드 직접 입력**에만 적용한다. 공개
-`https://www.tving.com/contents/{P코드}` HTML을 1회 조회하여 `contentInfo.program_code`가
-요청 P코드와 일치하는지 확인하고, `season_no`와 같은 로컬 `index`가 유일할 때만 복사본에 남긴다.
-예를 들어 `season_no=4`가 확인되면 시즌 4만 출력하며 원래 index/제목/포스터/회차 번호를 보존한다.
-회차 개수는 시즌 식별에 사용하지 않는다. API가 일부 회차만 제공하더라도 다른 시즌을 선택하지 않는다.
+티빙은 시즌마다 P코드가 다르다. 1.0.39~1.0.42는 입력한 P코드의 시즌만 저장했다.
+1.0.43부터 legacy가 여러 시즌을 묶어 반환하면 모든 시즌을 한 파일에 저장한다. 시즌이 하나면 기존 경로 그대로다.
 
-- `season_no`는 양의 정수 또는 숫자 문자열만 인정한다. 시즌 0/누락/비정상 값,
-  로컬 일치 0개 또는 중복 index(예: 정규 시즌 3과 스페셜 시즌 3)는 필터링하지 않는다.
-- 공개 페이지 실패/identity 충돌도 필터링하지 않고 기존 다중 시즌 code-first 보강을 유지한다.
-  단일 시즌과 E코드 입력의 기존 선택·매칭 규칙 및 요청 수는 변경하지 않는다.
-- 이미 날짜가 모두 있어도 시즌 필터링은 적용한다. 확인된 시즌에만 기존 support_site 날짜 보강을 실행하며,
-  code-first, 중복 source/target 차단, 기존 날짜 우선, 전량 fetch 폐기 정책은 유지한다.
-  공개 페이지의 진입 회차 날짜를 다른 회차에 복제하지 않는다.
-- 공개 identity로 필터링이 성공했다면 날짜 API 실패와 관계없이 **그 시즌만 유지**한다.
-  날짜가 없는 회차는 export에서 날짜 필드를 생략한다. 이 경우에도 다른 시즌을 다시 붙이지 않는다.
-- 필터링된 결과에만 `split_season` 복제를 생략한다. 미필터링/다른 provider의 설정 동작은 그대로다.
-  선택 상태는 함수 인자/로컬 변수로만 전달하며 YAML에 내부 표식을 넣지 않는다.
-- 공개 조회는 E코드 처리와 같은 연결/읽기 timeout 5초/15초, redirect·재시도 없음,
-  최소 User-Agent 및 HTML 파싱 크기 제한을 사용한다. live 응답/계정 검증은 오프라인 테스트와 별개다.
-- `TVING_INPUT_DIAG`의 `SCOPE_SELECTED`, `SCOPE_NO_MATCH`, `SCOPE_AMBIGUOUS`,
-  `SCOPE_PROGRAM_MISMATCH`, `SCOPE_LOCAL_PROGRAM_CONFLICT`, `SCOPE_SEASON_INVALID`,
-  `SCOPE_INVALID_LOCAL_SHAPE`, `SCOPE_LOOKUP_FAILED`로 선택/포기 이유를 구분한다.
-  선택 후 `TVING_DATE_DIAG.scope_reason=VERIFIED_PROGRAM_SEASON`은 그 범위의 날짜 매칭을 뜻한다.
+- 시즌마다 회차 썸네일 주소(또는 회차 `code`)의 E코드로 공개 페이지를 열어 그 시즌의 P코드를 찾는다.
+  회차 코드, 회차 번호, 시즌 번호가 맞고 `season_code`(작품 묶음 번호)가 입력한 작품과 같아야 인정한다.
+- 찾은 P코드로 `support_site`에서 시즌별 방영일을 받고, 종영일이 맞으면 `[마지막회]`를 붙인다.
+- 작품 제목과 파일 이름은 시즌 1의 티빙 제목을 쓴다. 시즌 1을 확인하지 못하면 legacy 제목을 유지한다.
+- 시즌 번호가 겹치면 전체 회차가 가장 많은 분류(`category_code`)에 속한 쪽, 그다음 회차가 많은 쪽을 남긴다.
+  뺀 시즌은 완료 메시지에 표시한다. 특집의 코드를 직접 입력하면 그 특집만 저장한다.
+- 확인하지 못한 시즌은 방영일을 추정하지 않고 받은 그대로 저장하며, 완료 메시지에 시즌 번호를 표시한다.
+- 입력한 작품의 페이지를 읽지 못하면 시즌을 구분하지 않고 받은 시즌을 모두 저장한다.
+- `split_season` 설정은 다른 OTT와 똑같이 적용한다.
+- `TVING_INPUT_DIAG`의 `SEASONS_COMBINED`, `SEASONS_NOT_IDENTIFIED`, `SEASONS_PROGRAM_MISMATCH`,
+  `SEASONS_INVALID_LOCAL_SHAPE`, `SEASONS_LOOKUP_FAILED`로 결과를 구분한다.
 
 **진단 로그 (1.0.33부터)**
 
