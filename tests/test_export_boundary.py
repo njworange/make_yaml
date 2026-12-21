@@ -76,6 +76,7 @@ def provider_namespace():
         'enrich_tving_dates': lambda code, value: value,
         'resolve_tving_enrichment_input': lambda code, value: (code, value),
         'scope_tving_program': lambda code, value: (value, None),
+        'mark_tving_finale': lambda code, value: value,
         'extract_coupang_title_code': coupang.extract_coupang_title_code,
         'uses_disney_public_route': disney.uses_disney_public_route,
         'resolve_disney_entity': lambda code: '',
@@ -1969,6 +1970,54 @@ class DisneyTmdbTests(unittest.TestCase):
         legacy.make_data.assert_not_called()
         env['build_disney_show_data'].return_value = None
         self.assertEqual(env['get_show_data']('FD506cEky88AhL')['title'], 'legacy')
+
+
+class TvingFinaleTests(unittest.TestCase):
+    P = 'P001790586'
+
+    def show(self):
+        return {'code': 'KV' + self.P, 'seasons': [{'index': 4, 'episodes': [
+            {'index': n, 'title': f'{n}. 제목', 'originally_available_at': day}
+            for n, day in ((3, '2026-09-29'), (2, '2026-09-29'), (1, '2026-09-28'))]}]}
+
+    def mark(self, show, **info):
+        info = {'program_code': self.P, 'broad_state': 'CPBS0300', 'broad_end_dt': '20260929', **info}
+        page = ('<script id="__NEXT_DATA__">' + json.dumps({'props': {'pageProps': {'contentInfo': info}}}) + '</script>')
+        return tving_input.mark_tving_finale(self.P, show, Mock(return_value=Mock(status_code=200, text=page)))
+
+    def test_ended_program_is_sorted_and_only_last_episode_marked(self):
+        original = self.show(); before = copy.deepcopy(original)
+        marked = self.mark(provider_namespace()['normalize_tving_show_data'](original))
+        self.assertEqual(original, before)
+        episodes = normalizer.normalize_export_data(marked)['seasons'][0]['episodes']
+        self.assertEqual([e['title'] for e in episodes], [
+            '2026.09.28.(월) 제목', '2026.09.29.(화) 제목', '2026.09.29.(화) [마지막회] 제목'])
+        self.assertNotIn('is_finale', episodes[2])
+
+    def test_unconfirmed_ending_is_not_marked(self):
+        for info in ({'broad_state': 'CPBS0200'}, {'broad_end_dt': '20260930'}, {'broad_end_dt': None},
+                     {'program_code': 'P000000001'}):
+            show = self.show()
+            self.assertIs(self.mark(show, **info), show)
+        show = self.show(); show['seasons'].append({'index': 5, 'episodes': [{'index': 1}]})
+        self.assertIs(self.mark(show), show)
+        failing = Mock(side_effect=RuntimeError)
+        show = self.show()
+        self.assertIs(tving_input.mark_tving_finale(self.P, show, failing), show)
+
+    def test_title_search_never_overwrites_tving_with_tmdb(self):
+        cls = next(n for n in ast.parse((ROOT / 'mod_main.py').read_text()).body if isinstance(n, ast.ClassDef))
+        command = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'process_command')
+        for code, calls in (('KV' + self.P, 0), ('KWwavve', 1)):
+            utils = SimpleNamespace(get_data=Mock(return_value=self.show()), make_yaml=Mock(),
+                                    tmdb_data=Mock(return_value=self.show()))
+            env = {'jsonify': lambda payload: payload, 'logger': Mock(), 'YAMLUTILS': utils,
+                   'P': SimpleNamespace(ModelSetting=SimpleNamespace(get_bool=lambda key: True)),
+                   'resolve_search_keyword': lambda keyword: (code, Mock()), 'get_site_name': lambda site: site,
+                   'has_show_data': bool, 'has_korean_last_episode': lambda value: True}
+            exec(compile(ast.Module(body=[command], type_ignores=[]), 'mod_main.py', 'exec'), env)
+            self.assertEqual(env['process_command'](SimpleNamespace(), 'search_keyword', '제목', '', '', None)['ret'], 'success')
+            self.assertEqual(utils.tmdb_data.call_count, calls)
 
 
 if __name__ == '__main__':

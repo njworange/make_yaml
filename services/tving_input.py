@@ -5,6 +5,7 @@ import json
 import re
 from html.parser import HTMLParser
 
+from .export_normalizer import normalize_date
 from ..setup import P
 
 
@@ -117,6 +118,33 @@ def scope_tving_program(site_code, show_data, http_get=None):
     except Exception:
         _report('SCOPE_LOOKUP_FAILED')
         return show_data, None
+
+
+def mark_tving_finale(program_id, show_data, http_get=None):
+    """Flag the last episode only when the page says the program ended on its date."""
+    try:
+        if (not isinstance(program_id, str) or not re.fullmatch(r'P[0-9]+', program_id)
+                or not isinstance(show_data, dict) or _raw_code(show_data.get('code')) != program_id):
+            return show_data
+        seasons = show_data.get('seasons')
+        if not isinstance(seasons, list) or len(seasons) != 1 or not seasons[0].get('episodes'):
+            return show_data  # The page describes one program season.
+        episodes = seasons[0]['episodes']
+        last = max(range(len(episodes)), key=lambda position: episodes[position]['index'])
+        day = normalize_date(episodes[last].get('originally_available_at'))
+        if not day:
+            return show_data
+        info = _fetch_content_props(program_id, http_get)['contentInfo']
+        if (info.get('program_code') != program_id or info.get('broad_state') != 'CPBS0300'
+                or str(info.get('broad_end_dt')) != day.replace('-', '')):
+            _report('FINALE_NOT_CONFIRMED')
+            return show_data
+        result = copy.deepcopy(show_data)
+        result['seasons'][0]['episodes'][last]['is_finale'] = True
+        return result
+    except Exception:
+        _report('FINALE_LOOKUP_FAILED')
+        return show_data
 
 
 def resolve_tving_enrichment_input(site_code, show_data, http_get=None):

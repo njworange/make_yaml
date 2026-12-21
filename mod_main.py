@@ -113,7 +113,7 @@ class ModuleMain(PluginModuleBase):
                 return jsonify({'ret':'success', 'json': show_data})
             elif has_show_data(show_data):
                 if has_korean_last_episode(show_data):
-                    if P.ModelSetting.get_bool('is_primary') and ottcode is not None:
+                    if P.ModelSetting.get_bool('is_primary') and ottcode is not None and site != 'KV':
                         self.tmdb_code = 'FT'+str(ottcode.tmdb_search()) 
                         show_data = YAMLUTILS.tmdb_data(self.tmdb_code, show_data)
                     try:

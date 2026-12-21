@@ -12,7 +12,7 @@ from ..providers.legacy_registry import get_provider_class
 from ..setup import P
 from .episode_title import KOREAN_WEEKDAYS, format_korean_broadcast_date, strip_broadcast_prefix
 from .tving_date_enrichment import enrich_tving_dates
-from .tving_input import resolve_tving_enrichment_input, scope_tving_program
+from .tving_input import mark_tving_finale, resolve_tving_enrichment_input, scope_tving_program
 from .coupang_provider import build_coupang_show_data, extract_coupang_title_code
 from .disney_provider import build_disney_show_data, resolve_disney_entity, uses_disney_public_route
 from .netflix_provider import build_netflix_seasons
@@ -1278,6 +1278,8 @@ def normalize_tving_show_data(show_data):
             original_title = normalize_tving_episode_title(episode.get('title', ''))
             # An image URL's date is not evidence of the episode's broadcast date.
             episode['title'] = original_title
+        if all(type(episode.get('index')) is int for episode in season.get('episodes', [])):
+            season.get('episodes', []).sort(key=lambda episode: episode['index'])  # Source is newest first.
     return show_data
 
 
@@ -1360,6 +1362,7 @@ def get_show_data(code):
                                                   verified_season_index=scoped_tving_index)
                 else:
                     show_data = enrich_tving_dates(program_id, show_data)
+                show_data = mark_tving_finale(program_id, show_data)
         elif site == 'KW':
             show_data = normalize_wavve_show_data(site_code, show_data)
         if isinstance(show_data, dict):
