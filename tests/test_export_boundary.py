@@ -43,6 +43,7 @@ def load_module(name, path):
 titles = load_module(PACKAGE + '.services.episode_title', ROOT / 'services/episode_title.py')
 normalizer = load_module(PACKAGE + '.services.export_normalizer', ROOT / 'services/export_normalizer.py')
 coupang = load_module(PACKAGE + '.services.coupang_provider', ROOT / 'services/coupang_provider.py')
+netflix = load_module(PACKAGE + '.services.netflix_provider', ROOT / 'services/netflix_provider.py')
 disney = load_module(PACKAGE + '.services.disney_provider', ROOT / 'services/disney_provider.py')
 codes = load_module(PACKAGE + '.services.code_service', ROOT / 'services/code_service.py')
 tving_dates = load_module(PACKAGE + '.services.tving_date_enrichment', ROOT / 'services/tving_date_enrichment.py')
@@ -113,7 +114,7 @@ class ExportBoundaryTests(unittest.TestCase):
         self.assertEqual((season['index'], episode['index']), (0, 0))
         self.assertEqual(result['extras'], show_fixture()['extras'])
         self.assertEqual(season['summary'], '시즌 설명')
-        self.assertEqual(episode['title'], '2025.5.10(토) 회차 제목')
+        self.assertEqual(episode['title'], '2025.05.10.(토) 회차 제목')
 
     def test_deep_copy_and_idempotence(self):
         original = show_fixture()
@@ -253,7 +254,7 @@ class ProviderBoundaryTests(unittest.TestCase):
         for value in (wavve['seasons'][0]['episodes'][0], ebs, prime):
             self.assertEqual(value['title'], 'English title')
             exported = normalizer.normalize_export_data({'seasons': [{'episodes': [value]}]})
-            self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.5.10(토) English title')
+            self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.05.10.(토) English title')
 
     def test_apple_title_without_detail_or_on_detail_failure(self):
         env = provider_namespace()
@@ -264,7 +265,7 @@ class ProviderBoundaryTests(unittest.TestCase):
             })
             self.assertEqual(result['title'], 'Title')
             exported = normalizer.normalize_export_data({'seasons': [{'episodes': [result]}]})
-            self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.5.10(토) Title')
+            self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.05.10.(토) Title')
 
     def test_tving_never_uses_thumbnail_date(self):
         env = provider_namespace()
@@ -281,7 +282,7 @@ class ProviderBoundaryTests(unittest.TestCase):
 
     def test_tving_preserves_real_date_and_no_date_key(self):
         env = provider_namespace()
-        for date_fields, expected in [({}, '실제 제목'), ({'originally_available_at': '2020-01-01'}, '2020.1.1(수) 실제 제목')]:
+        for date_fields, expected in [({}, '실제 제목'), ({'originally_available_at': '2020-01-01'}, '2020.01.01.(수) 실제 제목')]:
             original = {'seasons': [{'episodes': [{'title': '1. 실제 제목', 'thumbs': 'https://x/20260912/a', **date_fields}]}]}
             result = env['normalize_tving_show_data'](original)['seasons'][0]['episodes'][0]
             self.assertEqual(result['title'], '실제 제목')  # decoration now belongs to export
@@ -350,14 +351,14 @@ class ProviderBoundaryTests(unittest.TestCase):
 
 
 class EpisodeTitleAndErrorTests(unittest.TestCase):
-    def test_unpadded_display_keeps_iso_date_field(self):
+    def test_daum_display_keeps_iso_date_field(self):
         for day, display in [
-            ('2026-02-10', '2026.2.10(화)'),  # month only
-            ('2026-10-02', '2026.10.2(금)'),  # day only
-            ('2026-02-03', '2026.2.3(화)'),   # both single-digit
-            ('2026-10-12', '2026.10.12(월)'), # both double-digit
-            ('2024-02-29', '2024.2.29(목)'),  # leap day
-            ('0001-01-01', '0001.1.1(월)'),   # four-digit year, independent of strftime padding
+            ('2026-02-10', '2026.02.10.(화)'),  # month only
+            ('2026-10-02', '2026.10.02.(금)'),  # day only
+            ('2026-02-03', '2026.02.03.(화)'),   # both single-digit
+            ('2026-10-12', '2026.10.12.(월)'), # both double-digit
+            ('2024-02-29', '2024.02.29.(목)'),  # leap day
+            ('0001-01-01', '0001.01.01.(월)'),   # four-digit year, independent of strftime padding
         ]:
             for title in ('제목', '', None):
                 with self.subTest(day=day, title=title):
@@ -383,7 +384,7 @@ class EpisodeTitleAndErrorTests(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 title = prefix + ' English title'
                 self.assertEqual(titles.strip_broadcast_prefix(title), 'English title')
-                for day, expected in [(None, 'English title'), ('2026-02-10', '2026.2.10(화) English title')]:
+                for day, expected in [(None, 'English title'), ('2026-02-10', '2026.02.10.(화) English title')]:
                     self.assertEqual(titles.format_episode_title(title, day), expected)
                 self.assertEqual(env['normalize_ebs_episode_title']('1. ' + title), 'English title')
                 self.assertEqual(env['normalize_ebs_episode_title'](title), 'English title')
@@ -405,13 +406,13 @@ class EpisodeTitleAndErrorTests(unittest.TestCase):
 
     def test_title_date_matrix_and_idempotence(self):
         cases = [
-            ('제목', '2025-05-10', '2025.5.10(토) 제목'),
-            ('', '2025-05-10', '2025.5.10(토)'),
-            (None, '2025.05.10', '2025.5.10(토)'),
+            ('제목', '2025-05-10', '2025.05.10.(토) 제목'),
+            ('', '2025-05-10', '2025.05.10.(토)'),
+            (None, '2025.05.10', '2025.05.10.(토)'),
             ('제목', None, '제목'), ('', None, ''),
             ('2020.01.01(수) Title', None, 'Title'),
-            ('2020-01-01(수) Title', '2025-05-10', '2025.5.10(토) Title'),
-            ('2020.01.01(수) 2021.01.01(금) Title', '2025-05-10', '2025.5.10(토) Title'),
+            ('2020-01-01(수) Title', '2025-05-10', '2025.05.10.(토) Title'),
+            ('2020.01.01(수) 2021.01.01(금) Title', '2025-05-10', '2025.05.10.(토) Title'),
             ('2025.05.10 특집', None, '2025.05.10 특집'),
             ('1. Original title', None, '1. Original title'),
         ]
@@ -424,7 +425,7 @@ class EpisodeTitleAndErrorTests(unittest.TestCase):
                 self.assertEqual(original, before)
                 self.assertEqual(normalizer.normalize_export_data(result), result)
         result = normalizer.normalize_export_data({'seasons': [{'episodes': [{'originally_available_at': '2025-05-10'}]}]})
-        self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2025.5.10(토)')
+        self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2025.05.10.(토)')
 
     def test_all_provider_prefixes_share_the_export_rule(self):
         for prefix in ('KW', 'KV', 'FN', 'FD', 'FP', 'FA', 'KE', 'KC'):
@@ -432,14 +433,14 @@ class EpisodeTitleAndErrorTests(unittest.TestCase):
             value['code'] = prefix + 'fixture'
             value['seasons'][0]['episodes'][0]['title'] = 'Title'
             result = normalizer.normalize_export_data(value)
-            self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2025.5.10(토) Title')
+            self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2025.05.10.(토) Title')
 
     def test_final_title_uses_date_after_enrichment(self):
         value = show_fixture()
         episode = value['seasons'][0]['episodes'][0]
         episode['originally_available_at'] = '2024-02-29'
         result = normalizer.normalize_export_data(value)
-        self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2024.2.29(목) 회차 제목')
+        self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '2024.02.29.(목) 회차 제목')
         episode['originally_available_at'] = ''
         result = normalizer.normalize_export_data(value)
         self.assertEqual(result['seasons'][0]['episodes'][0]['title'], '회차 제목')
@@ -489,7 +490,7 @@ class EpisodeTitleAndErrorTests(unittest.TestCase):
             if success:
                 self.assertEqual(response['ret'], 'success')
                 exported = yaml.safe_load(opened().write.call_args.args[0])
-                self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.5.10(토)')
+                self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2025.05.10.(토)')
                 env['logger'].error.assert_not_called()
             else:
                 self.assertEqual(response['ret'], 'fail')
@@ -535,7 +536,7 @@ class TvingDateEnrichmentTests(unittest.TestCase):
         self.assertEqual([e['title'] for e in episodes], ['원본 제목', '2. 다른 제목'])
         self.assertIsNot(result, original)
         exported = normalizer.normalize_export_data(result)
-        self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2024.2.29(목) 원본 제목')
+        self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2024.02.29.(목) 원본 제목')
         self.assertNotIn('code', exported['seasons'][0]['episodes'][1])
         self.client.get_program_programid.assert_called_once_with('P001')
         self.client.get_frequency_programid.assert_called_once_with('P001', page=1)
@@ -936,7 +937,7 @@ class CoupangProviderTests(unittest.TestCase):
         self.assertEqual(episodes[0]['originally_available_at'], '2026-09-12')
         self.assertEqual(episodes[0]['thumbs'], 'https://example.invalid/episode.jpg')
         exported = normalizer.normalize_export_data(show)
-        self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2026.9.12(토) 7회')
+        self.assertEqual(exported['seasons'][0]['episodes'][0]['title'], '2026.09.12.(토) 7회')
         self.assertEqual(normalizer.normalize_export_data(exported), exported)
         self.assertEqual(get.call_count, 3)
         for call in get.call_args_list:
@@ -1506,7 +1507,7 @@ class TmdbPreservationTests(unittest.TestCase):
             result = self.apply({1: {'premiered': day, 'art': []}}, self.show())
             episode = normalizer.normalize_export_data(result)['seasons'][0]['episodes'][0]
             self.assertEqual(episode['originally_available_at'], '2026-06-10')
-            self.assertIn('2026.6.10(수)', episode['title'])
+            self.assertIn('2026.06.10.(수)', episode['title'])
 
     def test_empty_invalid_thumb_never_erases_existing(self):
         for art in ([], None, [''], [None], [{}], [{'url': None}], [123]):
@@ -1772,6 +1773,120 @@ class TvingSeasonScopeTests(unittest.TestCase):
         result, _ = self.provider(self.show(), Mock(return_value=self.response()), client)
         self.assertEqual(len(result['seasons']), 1)
         client.api_get.assert_not_called(); client.get_recent_program_codes.assert_not_called()
+
+
+class NetflixTmdbTests(unittest.TestCase):
+    TODAY = date(2026, 1, 10)
+
+    @staticmethod
+    def season(label, listed, total=None, more=False):
+        return {'node': {
+            'numberLabelV2': label, 'title': label, 'totalDisplayRuntimeInSec': (total or listed) * 3000,
+            'episodes': {'pageInfo': {'hasNextPage': more}, 'edges': [{'node': {
+                'number': n, 'runtimeSec': 3000, 'title': f'넷플릭스 {n}화', 'shortSynopsis': f'줄거리 {n}',
+                'merchStill300': {'url': f'https://example.invalid/{n}.jpg'},
+            }} for n in range(1, listed + 1)]},
+        }}
+
+    @staticmethod
+    def page(seasons, label='시즌', year=2025):
+        state = {'models': {'graphqlClcs': {'data': {'query': {'videos': [{
+            'videoId': 123, 'title': '작품 \\x41', 'latestYear': year, 'numSeasonsLabel': label,
+            'shortSynopsis': '작품 설명', 'seasons': {'pageInfo': {'hasNextPage': False}, 'edges': seasons},
+        }]}}}}}
+        # Netflix writes punctuation as \xNN, which plain JSON rejects.
+        script = json.dumps(state).replace('/', '\\x2F')
+        return f'<script>netflix.reactContext = {script};</script><script>x = {{}};</script>'
+
+    @staticmethod
+    def rows(count, first=date(2025, 1, 1), step=1, **fields):
+        return {n: dict({'title': f'TMDB {n}화 제목', 'is_title_kor': True, 'plot': f'TMDB 줄거리 {n}',
+                         'premiered': date.fromordinal(first.toordinal() + (n - 1) * step).isoformat(),
+                         'art': [f'https://example.invalid/tmdb{n}.jpg']}, **fields) for n in range(1, count + 1)}
+
+    @staticmethod
+    def client(seasons, status='Ended', score=95, year=2025, codes=('FT1',)):
+        ok = lambda data: {'ret': 'success', 'data': data}
+        return SimpleNamespace(
+            search=Mock(return_value=ok([{'code': code, 'score': score} for code in codes])),
+            info=Mock(return_value=ok({'status': status, 'seasons': [
+                {'season_no': n, 'epi_count': len(rows), 'premiered': f'{year}-01-01'} for n, rows in seasons.items()]})),
+            info_season=Mock(side_effect=lambda code: ok({'episodes': copy.deepcopy(seasons[int(code.split('_')[1])])})))
+
+    def build(self, page, client):
+        return netflix.build_netflix_seasons(page, '123', client, self.TODAY)
+
+    def test_every_season_is_read_with_dates_and_netflix_text_wins(self):
+        page = self.page([self.season('시즌 2', 3), self.season('시즌 1', 2)], '시즌 2개')
+        result = self.build(page, self.client({1: self.rows(2), 2: self.rows(3)}))
+        self.assertEqual(result['title'], '작품 \\x41')
+        self.assertEqual([(s['index'], len(s['episodes'])) for s in result['seasons']], [(1, 2), (2, 3)])
+        episode = result['seasons'][0]['episodes'][0]
+        self.assertEqual((episode['title'], episode['summary'], episode['thumbs'], episode['originally_available_at']),
+                         ('넷플릭스 1화', '줄거리 1', 'https://example.invalid/1.jpg', '2025-01-01'))
+        exported = normalizer.normalize_export_data(result)['seasons'][0]['episodes']
+        self.assertEqual([e['title'] for e in exported],
+                         ['2025.01.01.(수) 넷플릭스 1화', '2025.01.02.(목) [마지막회] 넷플릭스 2화'])
+        self.assertNotIn('is_finale', exported[-1])
+
+    def test_later_episodes_come_from_tmdb(self):
+        page = self.page([self.season('시즌 1', 10, 16, more=True)], '에피소드 16개')
+        episodes = self.build(page, self.client({1: self.rows(16)}))['seasons'][0]['episodes']
+        self.assertEqual([e['index'] for e in episodes], list(range(1, 17)))
+        self.assertEqual((episodes[9]['title'], episodes[10]['title']), ('넷플릭스 10화', 'TMDB 11화 제목'))
+        self.assertEqual(episodes[10]['thumbs'], 'https://example.invalid/tmdb11.jpg')
+        untranslated = self.rows(16, title='Episode', is_title_kor=False, plot='English')
+        episode = self.build(page, self.client({1: untranslated}))['seasons'][0]['episodes'][10]
+        self.assertEqual((episode['title'], episode['summary']), ('', ''))
+
+    def test_incomplete_seasons_fail_instead_of_exporting_ten(self):
+        page = self.page([self.season('시즌 1', 10, 16, more=True)], '에피소드 16개')
+        broken = SimpleNamespace(search=Mock(side_effect=RuntimeError))
+        for client in (broken, self.client({1: self.rows(15)}), self.client({1: self.rows(16)}, score=80),
+                       self.client({1: self.rows(16)}, year=2015), self.client({1: self.rows(16)}, codes=('FT1', 'FT2'))):
+            self.assertIsNone(self.build(page, client))
+        # Unstated size: TMDB merging two parts into one season must not leak in.
+        page = self.page([self.season('파트 1', 10, 13, more=True), self.season('파트 2', 9)], '파트 2개')
+        self.assertIsNone(self.build(page, self.client({1: self.rows(22), 2: self.rows(9)})))
+        self.assertEqual(len(self.build(page, self.client({1: self.rows(13), 2: self.rows(9)}))
+                             ['seasons'][0]['episodes']), 13)
+
+    def test_complete_seasons_survive_without_guessed_dates(self):
+        page = self.page([self.season('시즌 1', 3)])
+        for client in (SimpleNamespace(search=Mock(side_effect=RuntimeError)), self.client({1: self.rows(4)}),
+                       self.client({1: self.rows(2)}), self.client({1: self.rows(3)}, codes=('FT1', 'FT2'))):
+            episodes = self.build(page, client)['seasons'][0]['episodes']
+            self.assertEqual(len(episodes), 3)
+            self.assertFalse(any('originally_available_at' in e or 'is_finale' in e for e in episodes))
+
+    def test_airing_season_gets_dates_but_no_finale(self):
+        page = self.page([self.season('시즌 1', 3)])
+        rows = self.rows(8, first=date(2025, 12, 25), step=7)
+        episodes = self.build(page, self.client({1: rows}, status='Returning Series'))['seasons'][0]['episodes']
+        self.assertEqual([e['originally_available_at'] for e in episodes], ['2025-12-25', '2026-01-01', '2026-01-08'])
+        self.assertNotIn('is_finale', episodes[-1])
+        caught_up = self.build(page, self.client({1: self.rows(3)}, status='Returning Series'))
+        self.assertNotIn('is_finale', caught_up['seasons'][0]['episodes'][-1])
+
+    def test_unreadable_or_ambiguous_pages_fail_closed(self):
+        client = self.client({1: self.rows(2)})
+        pages = ['', '<script>netflix.reactContext = {broken</script>', self.page([]),
+                 self.page([self.season('시즌 1', 2), self.season('시즌 1', 2)]),
+                 self.page([self.season('스페셜', 2), self.season('시즌 1', 2)])]
+        for page in pages:
+            self.assertIsNone(self.build(page, client))
+        client.search.assert_not_called()
+        limited = self.build(self.page([self.season('리미티드 시리즈', 2)]), client)
+        self.assertEqual((limited['seasons'][0]['index'], limited['seasons'][0]['title']), (1, '시즌 1'))
+
+    def test_finale_marker_is_idempotent_and_not_korean_evidence(self):
+        for title, day, expected in [('제목', '2025-05-10', '2025.05.10.(토) [마지막회] 제목'),
+                                     ('', '2025-05-10', '2025.05.10.(토) [마지막회]'), ('제목', None, '[마지막회] 제목')]:
+            shown = titles.format_episode_title(title, day, True)
+            self.assertEqual(shown, expected)
+            self.assertEqual(titles.format_episode_title(shown, day, True), expected)
+            self.assertEqual(titles.format_episode_title(shown, day), expected)
+        self.assertEqual(titles.strip_display_decoration('2025.05.10.(토) [마지막회] Title'), 'Title')
 
 
 if __name__ == '__main__':

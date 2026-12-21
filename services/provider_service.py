@@ -5,7 +5,6 @@ import json
 import re
 import traceback
 from datetime import datetime
-from html.parser import HTMLParser
 
 import requests
 
@@ -16,6 +15,7 @@ from .tving_date_enrichment import enrich_tving_dates
 from .tving_input import resolve_tving_enrichment_input, scope_tving_program
 from .coupang_provider import build_coupang_show_data, extract_coupang_title_code
 from .disney_provider import build_disney_show_data, uses_disney_public_route
+from .netflix_provider import build_netflix_seasons
 
 logger = P.logger
 
@@ -649,26 +649,6 @@ def extract_netflix_meta_content(page_html, property_name):
     return ''
 
 
-def extract_netflix_title(page_html):
-    candidates = []
-    title_match = re.search(r'<title>(?P<value>.*?)</title>', page_html, flags=re.I | re.S)
-    if title_match:
-        candidates.append(decode_ebs_text(title_match.group('value')))
-    candidates.append(extract_netflix_meta_content(page_html, 'og:title'))
-    for candidate in candidates:
-        title = candidate.strip()
-        if not title:
-            continue
-        title = re.sub(r',\s*지금 시청하세요\s*\|\s*넷플릭스 공식 사이트$', '', title)
-        title = re.sub(r'\|\s*넷플릭스 공식 사이트$', '', title)
-        title = re.sub(r',\s*Watch Now\s*\|\s*Netflix Official Site$', '', title, flags=re.I)
-        title = re.sub(r'\|\s*Netflix Official Site$', '', title, flags=re.I)
-        title = title.strip()
-        if title:
-            return title
-    return ''
-
-
 def extract_netflix_text(page_html):
     text = html.unescape(str(page_html or ''))
     text = re.sub(r'(?is)<script\b[^>]*>.*?</script>', ' ', text)
@@ -686,29 +666,11 @@ def extract_netflix_text(page_html):
     return lines
 
 
-def normalize_netflix_episode_title(title):
-    text = decode_ebs_text(title)
-    text = re.sub(r'^\d+\.\s*', '', text)
-    text = re.sub(r'^20\d{2}\.\d{2}\.\d{2}\([월화수목금토일]\)\s*', '', text)
-    return text.strip()
-
-
 def split_netflix_people(value):
     text = decode_ebs_text(value)
     if ':' in text:
         text = text.split(':', 1)[1]
     return [item.strip() for item in re.split(r',| 및 ', text) if item.strip()]
-
-
-def extract_netflix_declared_episode_count(lines):
-    for line in lines:
-        match = re.search(r'에피소드\s*(\d+)개', line)
-        if match:
-            return int(match.group(1))
-        match = re.search(r'(\d+)\s+Episodes', line, flags=re.I)
-        if match:
-            return int(match.group(1))
-    return 0
 
 
 def extract_netflix_extras(lines):
@@ -732,168 +694,18 @@ def extract_netflix_extras(lines):
     return extras
 
 
-class NetflixEpisodeHTMLParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.depth = 0
-        self.episodes_depth = None
-        self.episodes_tag = None
-        self.current_item = None
-        self.current_li_depth = None
-        self.items = []
-
-    def handle_starttag(self, tag, attrs):
-        attr_map = dict(attrs)
-        if self.episodes_depth is None and attr_map.get('id') == 'episodes':
-            self.episodes_depth = self.depth
-            self.episodes_tag = tag
-        if self.episodes_depth is not None and self.current_item is None and tag == 'li':
-            self.current_item = {'thumbs': '', 'texts': []}
-            self.current_li_depth = self.depth
-        if self.current_item is not None and tag == 'img' and not self.current_item['thumbs']:
-            self.current_item['thumbs'] = attr_map.get('src') or attr_map.get('data-src') or ''
-        self.depth += 1
-
-    def handle_endtag(self, tag):
-        self.depth -= 1
-        if self.current_item is not None and tag == 'li' and self.depth == self.current_li_depth:
-            self.items.append(self.current_item)
-            self.current_item = None
-            self.current_li_depth = None
-        if self.episodes_depth is not None and tag == self.episodes_tag and self.depth == self.episodes_depth:
-            self.episodes_depth = None
-            self.episodes_tag = None
-
-    def handle_data(self, data):
-        if self.current_item is None:
-            return
-        text = re.sub(r'\s+', ' ', data.replace('\xa0', ' ')).strip()
-        if text:
-            self.current_item['texts'].append(text)
-
-
-def extract_netflix_episode_cards(page_html):
-    parser = NetflixEpisodeHTMLParser()
-    parser.feed(page_html)
-    runtime_pattern = re.compile(r'^(?:\d+분|\d+시간(?:\s*\d+분)?)$')
-    title_pattern = re.compile(r'^\d+\.\s+.+$')
-    episodes = []
-    for item in parser.items:
-        texts = []
-        for text in item.get('texts', []):
-            if not texts or texts[-1] != text:
-                texts.append(text)
-        if len(texts) < 3 or not runtime_pattern.match(texts[0]) or not title_pattern.match(texts[1]):
-            continue
-        episode_index_match = re.match(r'^(?P<index>\d+)\.', texts[1])
-        episode_index = int(episode_index_match.group('index')) if episode_index_match else len(episodes) + 1
-        episodes.append({
-            'index': episode_index,
-            'title': normalize_netflix_episode_title(texts[1]),
-            'summary': decode_ebs_text(' '.join(texts[2:])),
-            'thumbs': item.get('thumbs', ''),
-        })
-    return episodes
-
-
-def extract_netflix_episode_blocks(lines):
-    episodes = []
-    runtime_pattern = re.compile(r'^(?:\d+분|\d+시간(?:\s*\d+분)?)$')
-    title_pattern = re.compile(r'^\d+\.\s+.+$')
-    stop_lines = {
-        '상세 정보 보기', 'More Details', '회원님이 좋아하실 만한 콘텐츠', 'You Might Also Like',
-        '지금 뜨는 콘텐츠', 'Trending Now', '나의 니즈에 꼭 맞는 멤버십', 'A Plan To Suit Your Needs',
-    }
-    in_episode_section = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line in {'회차', 'Episodes'}:
-            in_episode_section = True
-            i += 1
-            continue
-        if not in_episode_section:
-            i += 1
-            continue
-        if line in stop_lines:
-            break
-        if not runtime_pattern.match(line):
-            i += 1
-            continue
-        if i + 1 >= len(lines) or not title_pattern.match(lines[i + 1]):
-            i += 1
-            continue
-        runtime_line = line
-        title_line = lines[i + 1]
-        summary_lines = []
-        j = i + 2
-        while j < len(lines):
-            if lines[j] in stop_lines:
-                break
-            if runtime_pattern.match(lines[j]) and j + 1 < len(lines) and title_pattern.match(lines[j + 1]):
-                break
-            summary_lines.append(lines[j])
-            j += 1
-        episode_index_match = re.match(r'^(?P<index>\d+)\.', title_line)
-        episode_index = int(episode_index_match.group('index')) if episode_index_match else len(episodes) + 1
-        episodes.append({
-            'index': episode_index,
-            'title': normalize_netflix_episode_title(title_line),
-            'summary': decode_ebs_text(' '.join(summary_lines)),
-        })
-        i = j
-    return episodes
-
-
-def has_reliable_netflix_episodes(episodes):
-    if not episodes:
-        return False
-    forbidden_tokens = ['상세 정보 보기', '회원님이 좋아하실 만한 콘텐츠', '지금 뜨는 콘텐츠', '나의 니즈에 꼭 맞는 멤버십']
-    for episode in episodes:
-        title = (episode.get('title') or '').strip()
-        summary = (episode.get('summary') or '').strip()
-        if not title or not summary:
-            return False
-        if any(token in summary for token in forbidden_tokens):
-            return False
-    return True
-
-
 def build_netflix_show_data(title_code):
     title_code = extract_netflix_title_code(title_code)
     page_html = fetch_netflix_html(f'https://www.netflix.com/kr/title/{title_code}')
-    title = extract_netflix_title(page_html)
-    summary = extract_netflix_meta_content(page_html, 'og:description') or extract_netflix_meta_content(page_html, 'description')
-    poster = extract_netflix_meta_content(page_html, 'og:image')
-    lines = extract_netflix_text(page_html)
-    declared_episode_count = extract_netflix_declared_episode_count(lines)
-    episodes = extract_netflix_episode_cards(page_html)
-    if not has_reliable_netflix_episodes(episodes):
-        episodes = extract_netflix_episode_blocks(lines)
-    if declared_episode_count and len(episodes) < declared_episode_count:
-        logger.debug(
-            f"Netflix public parse incomplete code={title_code} declared={declared_episode_count} parsed={len(episodes)}"
-        )
+    show_data = build_netflix_seasons(page_html, title_code)
+    if show_data is None:
         return None
-    if not title or not summary or not has_reliable_netflix_episodes(episodes):
-        return None
-    show_data = {
-        'title': title,
-        'summary': summary,
-        'seasons': [{
-            'index': 1,
-            'title': '시즌 1',
-            'summary': '',
-            'episodes': episodes,
-        }],
-    }
-    extras = extract_netflix_extras(lines)
+    extras = extract_netflix_extras(extract_netflix_text(page_html))
     if extras:
         show_data['extras'] = extras
+    poster = extract_netflix_meta_content(page_html, 'og:image')
     if poster:
         show_data['posters'] = [poster]
-        for episode in show_data['seasons'][0]['episodes']:
-            episode.setdefault('thumbs', poster)
     return show_data
 
 

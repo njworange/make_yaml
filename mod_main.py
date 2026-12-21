@@ -107,6 +107,8 @@ class ModuleMain(PluginModuleBase):
                 return jsonify({'ret': 'fail', 'msg': '쿠팡플레이 메타데이터 조회 실패. COUPANG_PUBLIC 로그를 확인하세요.'})
             if site == 'FD' and not has_show_data(show_data):
                 return jsonify({'ret': 'fail', 'msg': '디즈니 메타데이터 조회 실패. 시즌/회차 정보가 불완전하거나 지원되지 않는 입력입니다.'})
+            if site == 'FN' and not has_show_data(show_data):
+                return jsonify({'ret': 'fail', 'msg': '넷플릭스 메타데이터 조회 실패. 회차가 모두 확인되지 않았습니다. NETFLIX_PUBLIC 로그를 확인하세요.'})
             if arg2 == 'test':
                 return jsonify({'ret':'success', 'json': show_data})
             elif has_show_data(show_data):
@@ -119,7 +121,13 @@ class ModuleMain(PluginModuleBase):
                     except ValueError as e:
                         logger.error(f'YAML export validation failed: {e}')
                         return jsonify({'msg': 'YAML 데이터 형식 오류: 날짜/이미지/회차 정보를 확인하세요.', 'ret': 'fail'})
-                    return jsonify({"msg":f"{get_site_name(site)} 코드 실행", "ret":"success"})
+                    msg = f"{get_site_name(site)} 코드 실행"
+                    if site == 'FN':
+                        undated = sum(1 for season in show_data['seasons'] for episode in season['episodes']
+                                      if not episode.get('originally_available_at'))
+                        if undated:
+                            msg += f" (방영일 없는 회차 {undated}개)"
+                    return jsonify({"msg":msg, "ret":"success"})
                 else:
                     return jsonify({"msg":f"{get_site_name(site)} 한글 메타데이터 아님", "ret":"fail"})
             else:

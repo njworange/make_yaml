@@ -1,6 +1,6 @@
 from support_site import SiteUtil
 from ..setup import P
-from .episode_title import strip_broadcast_prefix
+from .episode_title import strip_display_decoration
 
 logger = P.logger
 
@@ -14,7 +14,7 @@ def has_korean_last_episode(show_data):
         episode = show_data['seasons'][-1]['episodes'][-1]
         # Legacy providers/cached output may already contain a Korean weekday.
         # Display decoration must not make English metadata pass this gate.
-        title = strip_broadcast_prefix(episode.get('title'))
+        title = strip_display_decoration(episode.get('title'))
         summary = episode.get('summary') or ''
         return SiteUtil.is_include_hangul(title) or SiteUtil.is_include_hangul(summary)
     except Exception as e:

@@ -146,9 +146,10 @@ def normalize_export_data(show_data):
             normalize_optional_fields(episode)
             # Display decoration belongs here, after TMDB and date normalization,
             # never in provider parsing or in the Korean metadata acceptance gate.
-            if 'title' in episode or episode.get('originally_available_at'):
+            is_finale = episode.pop('is_finale', False) is True
+            if 'title' in episode or episode.get('originally_available_at') or is_finale:
                 episode['title'] = format_episode_title(
-                    episode.get('title'), episode.get('originally_available_at')
+                    episode.get('title'), episode.get('originally_available_at'), is_finale
                 )
             episode.pop('code', None)
             episodes[episode_index] = reorder_keys(episode, EPISODE_KEY_ORDER)
